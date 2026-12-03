@@ -82,7 +82,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(len(self.store.snapshot()["tasks"]), 2)
         for day in ("2026-09-07", "2026-09-08", "2026-09-09"):
             self.assertEqual([r["elapsed_ms"] for r in self.store.snapshot(day)["tasks"]], [0, 0])
-        self.assertEqual(self.store.snapshot("2026-09-06")["tasks"][1]["elapsed_ms"], 10000)
+        self.assertEqual(self.store.snapshot("2026-09-06")["tasks"][0]["elapsed_ms"], 10000)
 
     def test_midnight_splits_active_session(self):
         self.now = int(dt.datetime(2026, 9, 6, 23, 59, 57).timestamp() * 1000)
@@ -151,7 +151,7 @@ class StoreTests(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.command("start", taskId=second)
         self.advance(2)
-        self.assertEqual([r["elapsed_ms"] for r in self.store.snapshot()["tasks"]], [0, 2000])
+        self.assertEqual([r["elapsed_ms"] for r in self.store.snapshot()["tasks"]], [2000, 0])
 
     def test_invalid_requests_do_not_create_or_reset_tasks(self):
         for title in ("", "  ", "x" * 241, None):
@@ -234,10 +234,10 @@ class StoreTests(unittest.TestCase):
     def test_time_sort_is_default_and_follows_the_timer(self):
         self.assertEqual(self.store.snapshot()["sort"], "time")
         first, second, third = self.add("First"), self.add("Second"), self.add("Third")
-        self.assertEqual(self.titles(), ["First", "Second", "Third"])
+        self.assertEqual(self.titles(), ["Third", "Second", "First"])  # newest on top
         self.command("start", taskId=third)
         self.advance(3)
-        self.assertEqual(self.titles(), ["Third", "First", "Second"])
+        self.assertEqual(self.titles(), ["Third", "Second", "First"])
         self.command("start", taskId=second)
         self.advance(5)
         self.assertEqual(self.titles(), ["Second", "Third", "First"])
@@ -245,7 +245,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.titles(), ["Third", "First", "Second"])
         self.command("setSort", sort="manual")
         self.assertEqual(self.store.snapshot()["sort"], "manual")
-        self.assertEqual(self.titles(), ["First", "Third", "Second"])
+        self.assertEqual(self.titles(), ["Third", "First", "Second"])
         with self.assertRaises(ValueError):
             self.command("setSort", sort="alphabetical")
 
@@ -253,6 +253,10 @@ class StoreTests(unittest.TestCase):
         self.command("setSort", sort="manual")
         for title in "ABCD":
             self.add(title)
+        self.assertEqual(self.titles(), ["D", "C", "B", "A"])  # new tasks go on top
+        self.command("move", taskId=1, to="top")     # A D C B
+        self.command("move", taskId=4, to="bottom")  # A C B D
+        self.command("move", taskId=2, to="up")      # A B C D
         self.command("move", taskId=3, to="up")
         self.assertEqual(self.titles(), ["A", "C", "B", "D"])
         self.command("move", taskId=4, to="top")
@@ -284,8 +288,24 @@ class StoreTests(unittest.TestCase):
         self.command("move", taskId=1, to="bottom")
         self.assertEqual(self.titles(), ["Synced", "Mine"])
         self.add("Newer")
-        self.assertEqual(self.titles(), ["Synced", "Mine", "Newer"])
+        self.assertEqual(self.titles(), ["Newer", "Synced", "Mine"])
         self.assertEqual(self.store.db.execute("PRAGMA user_version").fetchone()[0], 1)
+
+    def test_new_task_goes_on_top_under_tasks_with_time(self):
+        for sort in ("time", "manual"):
+            with self.subTest(sort=sort):
+                self.store.db.execute("DELETE FROM active"); self.store.db.execute("DELETE FROM days"); self.store.db.execute("DELETE FROM tasks")
+                self.store.db.commit()
+                self.command("setSort", sort=sort)
+                tracked = self.add("Tracked")
+                self.add("Old")
+                self.command("start", taskId=tracked)
+                self.advance(3)
+                self.command("pause")
+                if sort == "manual":
+                    self.command("move", taskId=tracked, to="top")
+                self.add("New")
+                self.assertEqual(self.titles(), ["Tracked", "New", "Old"])
 
     def test_tags_are_listed_assigned_and_cleared_on_removal(self):
         self.assertEqual(self.store.snapshot()["tags"], ["Awaiting Client", "In Progress", "Blocked"])

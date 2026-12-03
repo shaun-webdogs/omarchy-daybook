@@ -114,6 +114,18 @@ class Store:
         if self.db.execute("SELECT 1 FROM tasks WHERE position IS NULL LIMIT 1").fetchone():
             self.db.execute("UPDATE tasks SET position=id+(SELECT COALESCE(MAX(position),0) FROM tasks) WHERE position IS NULL")
 
+    def _new_position(self, today):
+        # A task typed in by hand goes to the top of today's open list, just under the tasks
+        # that already have time on them, so it is in view without scrolling.
+        first = self.db.execute("""
+            SELECT t.position FROM days d JOIN tasks t ON t.id=d.task_id
+            WHERE d.day=? AND d.completed=0 AND t.archived=0 AND d.elapsed_ms=0 AND t.position IS NOT NULL
+            ORDER BY t.position, t.id LIMIT 1""", (today,)).fetchone()
+        if first is None:
+            return self.db.execute("SELECT COALESCE(MAX(position),0)+1 FROM tasks").fetchone()[0]
+        self.db.execute("UPDATE tasks SET position=position+1 WHERE position>=?", (first[0],))
+        return first[0]
+
     def _move(self, task_id, where, today):
         # Reorder inside the task's own group (open or completed) by reusing that group's position values.
         completed = self.db.execute("SELECT completed FROM days WHERE task_id=? AND day=?", (task_id, today)).fetchone()
@@ -224,7 +236,7 @@ class Store:
             self._checkpoint(now)
             if action == "add":
                 title = self.title(request.get("title"))
-                task_id = self.db.execute("INSERT INTO tasks(title, created_day, position) VALUES(?,?,(SELECT COALESCE(MAX(position),0)+1 FROM tasks))", (title, today)).lastrowid
+                task_id = self.db.execute("INSERT INTO tasks(title, created_day, position) VALUES(?,?,?)", (title, today, self._new_position(today))).lastrowid
                 self.db.execute("INSERT INTO days(task_id, day, title) VALUES(?,?,?)", (task_id, today, title))
                 result["taskId"] = task_id
             elif action in ("start", "complete", "reopen", "rename", "archive", "restore", "move", "setTime", "setNote", "setTag"):
